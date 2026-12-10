@@ -9,11 +9,11 @@ You can also include images in this folder and reference them in the markdown. E
 
 ## How it works
 
-This design is a real-time, 8-iteration recursive complex-plane fractal generator outputting 640×480 @ 60 Hz VGA video (RGB222) with zero framebuffers or external memory.
+The design renders an animated complex-plane fractal at 640×480 and approximately 60 Hz with RGB222 VGA output. It uses one Tiny Tapeout tile and streams pixels without a framebuffer.
 
-* **Time-Multiplexed 8-Iteration Pipeline:** To fit inside a single Tiny Tapeout tile without excessive multiplier area, the pixel datapath computes two complex fixed-point (`Q3.6`) iterations per clock cycle across a 4-clock (`hpos[1:0]`) pipeline, achieving 8 recursive iterations for every 4-pixel horizontal block. Real-part squaring uses the factored form $(r + i)(r - i)$ to minimize multiplier count, while a sticky escape guard halts iteration once $|Re(z)| + |Im(z)| \ge 3.0$ to prevent fixed-point overflow.
-* **Multiple Recursive Formulas & Orbit Trapping:** Depending on `ui_in[4:3]`, the engine evaluates the classic Julia set ($z \leftarrow z^2 + c$), Burning Ship ($z \leftarrow (|Re(z)| + i|Im(z)|)^2 + c$), Tricorn ($z \leftarrow \bar{z}^2 + c$), or a multiplier-free Kali box-fold fractal while smoothly morphing the complex parameter $c$ along dual triangle-wave oscillators. An orbit-trap accumulator tracks the closest approach of $z_n$ to the coordinate axes blended with radial escape distance to render continuous interior filaments and exterior halos.
-* **Horizontal Interpolation & Bayer Dithering:** A 4-tap shift-and-add linear interpolator smooths transitions across 4-pixel computation blocks, followed by triangle-wave RGB palette mapping and a 2×2 spatial Bayer dither matrix (`{hpos[0] ^ vpos[0], vpos[0]}`) to expand the 6-bit RGB222 output into smooth multi-level gradients.
+* A shared fixed-point multiplier computes four iterations per horizontal sample. Samples are 32 pixels apart, and a fixed-point accumulator blends adjacent samples across the scanline.
+* Julia, Burning Ship, Tricorn, and a Kali-style box fold use the same iteration pipeline. The complex parameter follows two triangle waves. The renderer combines the escape count with the closest orbit distance when orbit shading is enabled.
+* Four palettes map the blended value into RGB. A phase offset that changes with the scanline and frame sends bands of colour through the contours. A 2×2 Bayer pattern softens quantization on the two-bit colour channels.
 
 ## How to test
 
@@ -22,12 +22,13 @@ This design is a real-time, 8-iteration recursive complex-plane fractal generato
 3. **Interactive Controls (`ui_in[7:0]`):** All switch updates are synchronized during the vertical blanking interval (`vpos == 480`) to prevent mid-frame screen tearing:
    * **`ui_in[0]` — Animation Speed:** `0` = smooth morph speed, `1` = 2× fast morph speed.
    * **`ui_in[1]` — Breathing Zoom:** `0` = continuous breathing zoom enabled, `1` = fixed zoom scale.
-   * **`ui_in[2]` — Orbit Trap Filaments:** `0` = orbit-trap tendrils + radial halo enabled, `1` = classic escape-iteration bands only.
+   * **`ui_in[2]` — Orbit Trap Filaments:** `0` = closest-orbit shading enabled, `1` = classic escape-iteration bands only.
    * **`ui_in[4:3]` — Fractal Formula:**
      * `00`: Animated Julia Set ($z \leftarrow z^2 + c$)
      * `01`: Burning Ship Fractal
      * `10`: Tricorn (Mandelbar) Fractal
      * `11`: Kali / Mandelbox Fold Fractal
+   * **`ui_in[5]` — Travelling Colour Bands** — `0` enables bands, and `1` applies the same palette phase across all scanlines.
    * **`ui_in[7:6]` — Color Palette:**
      * `00`: Electric Bioluminescence (cyan/indigo/white)
      * `01`: Solar Corona (crimson/amber/gold)
@@ -37,4 +38,4 @@ This design is a real-time, 8-iteration recursive complex-plane fractal generato
 ## External hardware
 
 * **TinyVGA PMOD** connected to `uo_out[7:0]` (`uo_out[0]=R1`, `uo_out[1]=G1`, `uo_out[2]=B1`, `uo_out[3]=VSYNC`, `uo_out[4]=R0`, `uo_out[5]=G0`, `uo_out[6]=B0`, `uo_out[7]=HSYNC`) and a standard VGA display.
-* **DIP switches / RP2040 GPIO inputs** on `ui_in[7:0]` to toggle speed, zoom, orbit-trap mode, fractal formula, and color palettes.
+* **DIP switches / RP2040 GPIO inputs** on `ui_in[7:0]` to toggle speed, zoom, orbit-trap mode, fractal formula, travelling bands, and colour palettes.
