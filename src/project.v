@@ -58,13 +58,13 @@ module tt_um_hongmengsim_gds (
     // escape calculation separately to shorten the feedback path.
     wire [2:0] phase_index = hpos[2:0];
     reg signed [6:0] z_r, z_i;
-    reg signed [7:0] operand_a, operand_b;
-    wire signed [15:0] product = operand_a * operand_b;
-    reg signed [15:0] product_q;
+    reg signed [6:0] operand_a, operand_b;
+    wire signed [13:0] product = operand_a * operand_b;
+    reg signed [13:0] product_q;
     reg signed [8:0] fold_q, fold_pipe;
     reg signed [9:0] real_next, imag_next;
-    reg [9:0] abs_real, abs_imag;
-    reg [10:0] magnitude;
+    reg [5:0] abs_real, abs_imag;
+    reg [6:0] magnitude;
     reg escaped;
     reg [2:0] iterations;
     reg [5:0] min_orbit;
@@ -75,6 +75,10 @@ module tt_um_hongmengsim_gds (
                         ? -z_i : z_i;
     wire signed [7:0] a_wide = $signed({a[6], a});
     wire signed [7:0] b_wide = $signed({b[6], b});
+    // Halve the real operands before multiplying so both components can
+    // share a 7x7 multiplier. The product scaling restores the factor of four.
+    wire signed [7:0] real_sum = a_wide + b_wide;
+    wire signed [7:0] real_diff = a_wide - b_wide;
     wire signed [7:0] fold_input = (phase_index == 3'd2) ?
         $signed({z_i[6], z_i}) : $signed({z_r[6], z_r});
     wire signed [7:0] folded = (fold_input > 8'sd12) ? 8'sd24 - fold_input :
@@ -83,33 +87,44 @@ module tt_um_hongmengsim_gds (
     // The escape threshold bounds feedback to +/-47 in Q4. Even the
     // larger imaginary intermediate (47*47/8 + c_i) fits in ten bits.
     wire imag_phase = (phase_index == 3'd4);
-    wire signed [9:0] scaled = imag_phase ? $signed(product_q[12:3]) : $signed(product_q[13:4]);
+    wire signed [9:0] scaled = imag_phase ? $signed(product_q[12:3]) : $signed(product_q[11:2]);
     wire signed [9:0] c_term = imag_phase ?
         $signed({{3{c_i[6]}}, c_i}) : $signed({{3{c_r[6]}}, c_r});
     wire signed [9:0] component = c_term + ((formula == 2'b11) ?
         $signed({fold_pipe[8], fold_pipe}) : scaled);
 
-    wire escape_now = escaped || (magnitude >= 11'd48);
+    wire escape_now = escaped || (magnitude >= 7'd48);
     wire [2:0] next_iterations = iterations + (escape_now ? 3'd0 : 3'd1);
     wire [5:0] next_orbit = (!escape_now && magnitude[5:0] < min_orbit) ?
                            magnitude[5:0] : min_orbit;
+
+    // Each component can saturate at 63 because escape is tested at 48.
+    function [5:0] abs_clipped;
+        input [9:0] value;
+        begin
+            if (value[9])
+                abs_clipped = (&value[8:6] && |value[5:0]) ? -value[5:0] : 6'd63;
+            else
+                abs_clipped = (|value[8:6]) ? 6'd63 : value[5:0];
+        end
+    endfunction
 
     always @(posedge clk) begin
         product_q <= product;
         fold_pipe <= fold_q;
         if (phase_index == 3'd1 || phase_index == 3'd2) begin
-            operand_a <= (phase_index == 3'd2) ? a_wide : a_wide + b_wide;
-            operand_b <= (phase_index == 3'd2) ? b_wide : a_wide - b_wide;
+            operand_a <= (phase_index == 3'd2) ? a : $signed(real_sum[7:1]);
+            operand_b <= (phase_index == 3'd2) ? b : $signed(real_diff[7:1]);
             fold_q <= {folded, 1'b0};
         end
         if (phase_index == 3'd3)
             real_next <= component;
         if (phase_index == 3'd4) begin
             imag_next <= component;
-            abs_real <= real_next[9] ? $unsigned(-real_next) : $unsigned(real_next);
+            abs_real <= abs_clipped(real_next);
         end
         if (phase_index == 3'd5)
-            abs_imag <= imag_next[9] ? $unsigned(-imag_next) : $unsigned(imag_next);
+            abs_imag <= abs_clipped(imag_next);
         if (phase_index == 3'd6)
             magnitude <= {1'b0, abs_real} + {1'b0, abs_imag};
     end
@@ -141,39 +156,27 @@ module tt_um_hongmengsim_gds (
         end
     end
 
-    // Interpolate between adjacent fractal samples with a Q8.5 accumulator.
-    // A sample arrives every 32 pixels, so its signed difference is the
-    // per-pixel increment in accumulator units. Prime each scanline from x=0.
-    reg [7:0] previous_sample;
-    reg [12:0] blend;
-    reg signed [8:0] blend_step;
-    wire signed [8:0] sample_delta = $signed({1'b0, fractal_val}) -
-                                      $signed({1'b0, previous_sample});
-    wire [12:0] extended_step = {{4{blend_step[8]}}, blend_step};
-
+    // Four equally spaced blend levels use two small averaging adders.
+    // Start each scanline from its own first sample to avoid a wrap seam.
+    reg [6:0] previous_sample;
     always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            previous_sample <= 8'd0;
-            blend <= 13'd0;
-            blend_step <= 9'sd0;
-        end else if (hpos == 10'd0) begin
-            previous_sample <= fractal_val;
-            blend <= {fractal_val, 5'b0};
-            blend_step <= 9'sd0;
-        end else if (hpos[4:0] == 5'd0) begin
-            previous_sample <= fractal_val;
-            blend <= {previous_sample, 5'b0};
-            blend_step <= sample_delta;
-        end else begin
-            blend <= blend + extended_step;
-        end
+        if (!rst_n)
+            previous_sample <= 7'd0;
+        else if (hpos[4:0] == 5'd0)
+            previous_sample <= fractal_val[7:1];
     end
+    wire [6:0] current_sample = fractal_val[7:1];
+    wire [7:0] middle_sum = {1'b0, previous_sample} + {1'b0, current_sample};
+    wire [6:0] edge_sample = hpos[4] ? current_sample : previous_sample;
+    wire [7:0] quarter_sum = {1'b0, middle_sum[7:1]} + {1'b0, edge_sample};
+    wire [6:0] blend = hpos[3] ? quarter_sum[7:1] :
+                       hpos[4] ? middle_sum[7:1] : previous_sample;
 
     // Shift the palette by scanline and frame to move colour through the
     // evolving contours. Switch 5 selects a spatially uniform palette phase.
     wire [7:0] row_phase = bands_en ? vpos[8:1] : 8'd0;
     wire [7:0] animation_phase = frame[7:0] + row_phase;
-    wire [7:0] smooth_sample = (hpos == 10'd0) ? fractal_val : blend[12:5];
+    wire [7:0] smooth_sample = (hpos == 10'd0) ? fractal_val : {blend, 1'b0};
     wire [7:0] phase = smooth_sample + animation_phase;
     wire [7:0] wave_a  = phase[7] ? {~phase[6:0], 1'b0} : {phase[6:0], 1'b0};
     wire [7:0] phase_b = phase + 8'd85;
@@ -240,7 +243,7 @@ module tt_um_hongmengsim_gds (
     end
 
     wire _unused = &{ena, uio_in, frame[10], tri_a[3:0],
-                     tri_b[3:0], sample_y[2:0], product_q[15:14], product_q[2:0], 1'b0};
+                     tri_b[3:0], sample_y[2:0], product_q[13], product_q[1:0], real_sum[0], real_diff[0], middle_sum[0], quarter_sum[0], 1'b0};
 
 endmodule
 
