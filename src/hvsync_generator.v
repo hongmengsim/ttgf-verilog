@@ -37,30 +37,29 @@ module hvsync_generator(clk, reset, hsync, vsync, display_on, hpos, vpos);
   parameter V_SYNC_END      = V_DISPLAY + V_BOTTOM + V_SYNC - 1;
   parameter V_MAX           = V_DISPLAY + V_TOP + V_BOTTOM + V_SYNC - 1;
 
-  wire hmaxxed = (hpos == H_MAX) || reset;	// set when hpos is maximum
-  wire vmaxxed = (vpos == V_MAX) || reset;	// set when vpos is maximum
-  
-  // horizontal position counter
-  always @(posedge clk)
-  begin
-    hsync <= ~(hpos>=H_SYNC_START && hpos<=H_SYNC_END);
-    if(hmaxxed)
-      hpos <= 0;
-    else
-      hpos <= hpos + 1;
+  wire end_of_line = (hpos == H_MAX);
+  wire end_of_frame = (vpos == V_MAX);
+
+  // Reset both counters directly so the vertical counter can initialize
+  // independently of an uninitialized horizontal end-of-line decode.
+  always @(posedge clk or posedge reset) begin
+    if (reset) begin
+      hpos <= 10'd0;
+      vpos <= 10'd0;
+      hsync <= 1'b1;
+      vsync <= 1'b1;
+    end else begin
+      hsync <= !(hpos >= H_SYNC_START && hpos <= H_SYNC_END);
+      vsync <= !(vpos >= V_SYNC_START && vpos <= V_SYNC_END);
+      if (end_of_line) begin
+        hpos <= 10'd0;
+        vpos <= end_of_frame ? 10'd0 : vpos + 10'd1;
+      end else begin
+        hpos <= hpos + 10'd1;
+      end
+    end
   end
 
-  // vertical position counter
-  always @(posedge clk)
-  begin
-    vsync <= ~(vpos>=V_SYNC_START && vpos<=V_SYNC_END);
-    if(hmaxxed)
-      if (vmaxxed)
-        vpos <= 0;
-      else
-        vpos <= vpos + 1;
-  end
-  
   // display_on is set when beam is in "safe" visible frame
   assign display_on = (hpos<H_DISPLAY) && (vpos<V_DISPLAY);
 
