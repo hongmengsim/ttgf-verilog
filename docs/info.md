@@ -11,7 +11,7 @@ You can also include images in this folder and reference them in the markdown. E
 
 The design renders an animated complex-plane fractal at 640×480 and approximately 60 Hz with RGB222 VGA output. It uses one Tiny Tapeout tile and streams pixels without a framebuffer.
 
-* A shared fixed-point multiplier computes four iterations per horizontal sample. Samples are 32 pixels apart, and a fixed-point accumulator blends adjacent samples across the scanline.
+* A shared fixed-point multiplier computes four iterations per horizontal sample. Samples are 32 pixels apart, and four levels of linear blending soften transitions between adjacent samples.
 * Julia, Burning Ship, Tricorn, and a Kali-style box fold use the same iteration pipeline. The complex parameter follows two triangle waves. The renderer combines the escape count with the closest orbit distance when orbit shading is enabled.
 * Four palettes map the blended value into RGB. A phase offset that changes with the scanline and frame sends bands of colour through the contours. A 2×2 Bayer pattern softens quantization on the two-bit colour channels.
 
