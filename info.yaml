@@ -1,10 +1,10 @@
 
 # Tiny Tapeout project information
 project:
-  title:        ""      GDS from VGA Playground - TinyTapeout Advanced Workshop 3
-  author:       ""      Sim Hong Meng
+  title:        "GDS from VGA Playground - TinyTapeout Advanced Workshop 3"
+  author:       "Sim Hong Meng"
   discord:      ""      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
-  description:  ""      Cool VGA display with fractals
+  description:  "Cool VGA display with fractals"
   language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
   clock_hz:     25175000       # Clock frequency in Hz (or 0 if not applicable)
 
