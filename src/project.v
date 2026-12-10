@@ -38,12 +38,12 @@ module tt_um_hongmengsim_gds (
     wire [7:0] tri_a = frame[8] ? ~frame[7:0] : frame[7:0];
     wire [7:0] tri_b = frame[9] ? ~frame[8:1] : frame[8:1];
 
-    // Q4 coordinates: sample every eight pixels and finish the next sample
+    // Q4 coordinates: sample every 32 pixels and finish the next sample
     // during the current group. The final group of each line primes the next line.
-    wire [6:0] group_ahead = (hpos[9:3] == 7'd99) ? 7'd0 : hpos[9:3] + 7'd1;
+    wire [4:0] group_ahead = (hpos[9:5] == 5'd24) ? 5'd0 : hpos[9:5] + 5'd1;
     wire [9:0] next_vpos = (vpos == 10'd524) ? 10'd0 : vpos + 10'd1;
-    wire [9:0] sample_y = (hpos[9:3] == 7'd99) ? next_vpos : vpos;
-    wire signed [7:0] x = $signed({1'b0, group_ahead}) - 8'sd40;
+    wire [9:0] sample_y = (hpos[9:5] == 5'd24) ? next_vpos : vpos;
+    wire signed [7:0] x = $signed({1'b0, group_ahead, 2'b00}) - 8'sd40;
     wire signed [7:0] y = $signed({1'b0, sample_y[9:3]}) - 8'sd30;
     wire signed [6:0] zoom = zoom_en ? $signed({5'b0, tri_b[5:4]}) : 7'sd0;
     wire signed [6:0] quarter_x = $signed({x[7], x[7:2]});
@@ -53,79 +53,90 @@ module tt_um_hongmengsim_gds (
     wire signed [6:0] c_r = $signed({3'b0, tri_a[7:4]}) - 7'sd17;
     wire signed [6:0] c_i = $signed({3'b0, tri_b[7:4]}) - 7'sd5;
 
-    // Four iterations in eight clocks. One multiplier alternates between
-    // (r+i)(r-i) for the real result and r*i for the imaginary result.
+    // Four iterations per 32 pixels. Register operands, products, and the
+    // escape calculation separately to shorten the feedback path.
     wire [2:0] phase_index = hpos[2:0];
     reg signed [6:0] z_r, z_i;
-    reg signed [11:0] real_next;
+    reg signed [7:0] operand_a, operand_b;
+    wire signed [15:0] product = operand_a * operand_b;
+    reg signed [15:0] product_q;
+    reg signed [8:0] fold_q, fold_pipe;
+    reg signed [9:0] real_next, imag_next;
+    reg [9:0] abs_real, abs_imag;
+    reg [10:0] magnitude;
     reg escaped;
     reg [2:0] iterations;
     reg [5:0] min_orbit;
     reg [7:0] fractal_val;
 
-    wire signed [6:0] in_r = (phase_index == 3'd0) ? seed_r : z_r;
-    wire signed [6:0] in_i = (phase_index == 3'd0) ? seed_i : z_i;
-    wire signed [6:0] a = (formula == 2'b01 && in_r[6]) ? -in_r : in_r;
-    wire signed [6:0] b = ((formula == 2'b01 && in_i[6]) || formula == 2'b10)
-                        ? -in_i : in_i;
-    wire signed [7:0] operand_a = phase_index[0] ? $signed({a[6], a}) : (a + b);
-    wire signed [7:0] operand_b = phase_index[0] ? $signed({b[6], b}) : (a - b);
-    wire signed [15:0] product = operand_a * operand_b;
-
-    // The box fold replaces the product in formula 3.
-    wire signed [7:0] fold_input = phase_index[0] ?
-        $signed({in_i[6], in_i}) : $signed({in_r[6], in_r});
+    wire signed [6:0] a = (formula == 2'b01 && z_r[6]) ? -z_r : z_r;
+    wire signed [6:0] b = ((formula == 2'b01 && z_i[6]) || formula == 2'b10)
+                        ? -z_i : z_i;
+    wire signed [7:0] a_wide = $signed({a[6], a});
+    wire signed [7:0] b_wide = $signed({b[6], b});
+    wire signed [7:0] fold_input = (phase_index == 3'd2) ?
+        $signed({z_i[6], z_i}) : $signed({z_r[6], z_r});
     wire signed [7:0] folded = (fold_input > 8'sd12) ? 8'sd24 - fold_input :
-                               (fold_input < -8'sd12) ? -8'sd24 - fold_input :
-                               fold_input;
-    wire signed [11:0] scaled_product = phase_index[0] ?
-        $signed(product[14:3]) : $signed(product[15:4]);
-    wire signed [11:0] constant_term = phase_index[0] ?
-        $signed({{5{c_i[6]}}, c_i}) : $signed({{5{c_r[6]}}, c_r});
-    wire signed [11:0] component = constant_term + ((formula == 2'b11) ?
-        $signed({{3{folded[7]}}, folded, 1'b0}) : scaled_product);
+                               (fold_input < -8'sd12) ? -8'sd24 - fold_input : fold_input;
 
-    // Check the full result before storing seven bits of feedback.
-    wire [11:0] abs_real = real_next[11] ? $unsigned(-real_next) : $unsigned(real_next);
-    wire [11:0] abs_imag = component[11] ? $unsigned(-component) : $unsigned(component);
-    wire [12:0] magnitude = {1'b0, abs_real} + {1'b0, abs_imag};
-    wire escape_now = escaped || (magnitude >= 13'd48);
+    // The escape threshold bounds feedback to +/-47 in Q4. Even the
+    // larger imaginary intermediate (47*47/8 + c_i) fits in ten bits.
+    wire imag_phase = (phase_index == 3'd4);
+    wire signed [9:0] scaled = imag_phase ? $signed(product_q[12:3]) : $signed(product_q[13:4]);
+    wire signed [9:0] c_term = imag_phase ?
+        $signed({{3{c_i[6]}}, c_i}) : $signed({{3{c_r[6]}}, c_r});
+    wire signed [9:0] component = c_term + ((formula == 2'b11) ?
+        $signed({fold_pipe[8], fold_pipe}) : scaled);
+
+    wire escape_now = escaped || (magnitude >= 11'd48);
     wire [2:0] next_iterations = iterations + (escape_now ? 3'd0 : 3'd1);
     wire [5:0] next_orbit = (!escape_now && magnitude[5:0] < min_orbit) ?
                            magnitude[5:0] : min_orbit;
-    wire [7:0] iteration_color = {next_iterations, 5'b0};
-    wire [7:0] orbit_color = {2'b0, next_orbit};
+
+    always @(posedge clk) begin
+        product_q <= product;
+        fold_pipe <= fold_q;
+        if (phase_index == 3'd1 || phase_index == 3'd2) begin
+            operand_a <= (phase_index == 3'd2) ? a_wide : a_wide + b_wide;
+            operand_b <= (phase_index == 3'd2) ? b_wide : a_wide - b_wide;
+            fold_q <= {folded, 1'b0};
+        end
+        if (phase_index == 3'd3)
+            real_next <= component;
+        if (phase_index == 3'd4) begin
+            imag_next <= component;
+            abs_real <= real_next[9] ? $unsigned(-real_next) : $unsigned(real_next);
+        end
+        if (phase_index == 3'd5)
+            abs_imag <= imag_next[9] ? $unsigned(-imag_next) : $unsigned(imag_next);
+        if (phase_index == 3'd6)
+            magnitude <= {1'b0, abs_real} + {1'b0, abs_imag};
+    end
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             z_r <= 7'sd0;
             z_i <= 7'sd0;
-            real_next <= 12'sd0;
             escaped <= 1'b0;
             iterations <= 3'd0;
             min_orbit <= 6'd63;
             fractal_val <= 8'd0;
-        end else begin
-            if (!phase_index[0]) begin
-                real_next <= component;
-                if (phase_index == 3'd0) begin
-                    z_r <= seed_r;
-                    z_i <= seed_i;
-                    escaped <= 1'b0;
-                    iterations <= 3'd0;
-                    min_orbit <= 6'd63;
-                end
-            end else begin
-                escaped <= escape_now;
-                iterations <= next_iterations;
-                min_orbit <= next_orbit;
-                if (!escape_now) begin
-                    z_r <= real_next[6:0];
-                    z_i <= component[6:0];
-                end
-                if (phase_index == 3'd7)
-                    fractal_val <= iteration_color + (trap_en ? orbit_color : 8'd0);
+        end else if (hpos[4:0] == 5'd0) begin
+            z_r <= seed_r;
+            z_i <= seed_i;
+            escaped <= 1'b0;
+            iterations <= 3'd0;
+            min_orbit <= 6'd63;
+        end else if (phase_index == 3'd7) begin
+            escaped <= escape_now;
+            iterations <= next_iterations;
+            min_orbit <= next_orbit;
+            if (!escape_now) begin
+                z_r <= real_next[6:0];
+                z_i <= imag_next[6:0];
             end
+            if (hpos[4:0] == 5'd31)
+                fractal_val <= {next_iterations, 5'b0} + (trap_en ? {2'b0, next_orbit} : 8'd0);
         end
     end
 
@@ -196,7 +207,7 @@ module tt_um_hongmengsim_gds (
     end
 
     wire _unused = &{ena, uio_in, ui_sync[5], frame[10], tri_a[3:0],
-                     tri_b[3:0], sample_y[2:0], product[2:0], 1'b0};
+                     tri_b[3:0], sample_y[2:0], product_q[15:14], product_q[2:0], 1'b0};
 
 endmodule
 
