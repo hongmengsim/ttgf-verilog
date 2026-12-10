@@ -32,6 +32,7 @@ module tt_um_hongmengsim_gds (
     wire       zoom_en    = ~ui_sync[1];     // 1 = smooth breathing zoom
     wire       trap_en    = ~ui_sync[2];     // 1 = smooth orbit-trap filaments
     wire [1:0] formula    = ui_sync[4:3];    // 00 = Classic Julia Set by default
+    wire       bands_en   = ~ui_sync[5];     // Travelling colour bands when switch 5 is low
     wire [1:0] palette    = ui_sync[7:6];    // 00 = Electric Biolume by default
 
     // 1. Smooth triangle-wave oscillators for morphing Julia constant c = (c_r, c_i)
@@ -140,8 +141,40 @@ module tt_um_hongmengsim_gds (
         end
     end
 
-    // 5. Smooth continuous triangle-wave color mapping
-    wire [7:0] phase   = fractal_val + {frame[5:0], 2'b00};
+    // Interpolate between adjacent fractal samples with a Q8.5 accumulator.
+    // A sample arrives every 32 pixels, so its signed difference is the
+    // per-pixel increment in accumulator units. Prime each scanline from x=0.
+    reg [7:0] previous_sample;
+    reg [12:0] blend;
+    reg signed [8:0] blend_step;
+    wire signed [8:0] sample_delta = $signed({1'b0, fractal_val}) -
+                                      $signed({1'b0, previous_sample});
+    wire [12:0] extended_step = {{4{blend_step[8]}}, blend_step};
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            previous_sample <= 8'd0;
+            blend <= 13'd0;
+            blend_step <= 9'sd0;
+        end else if (hpos == 10'd0) begin
+            previous_sample <= fractal_val;
+            blend <= {fractal_val, 5'b0};
+            blend_step <= 9'sd0;
+        end else if (hpos[4:0] == 5'd0) begin
+            previous_sample <= fractal_val;
+            blend <= {previous_sample, 5'b0};
+            blend_step <= sample_delta;
+        end else begin
+            blend <= blend + extended_step;
+        end
+    end
+
+    // Shift the palette by scanline and frame to move colour through the
+    // evolving contours. Switch 5 selects a spatially uniform palette phase.
+    wire [7:0] row_phase = bands_en ? vpos[8:1] : 8'd0;
+    wire [7:0] animation_phase = frame[7:0] + row_phase;
+    wire [7:0] smooth_sample = (hpos == 10'd0) ? fractal_val : blend[12:5];
+    wire [7:0] phase = smooth_sample + animation_phase;
     wire [7:0] wave_a  = phase[7] ? {~phase[6:0], 1'b0} : {phase[6:0], 1'b0};
     wire [7:0] phase_b = phase + 8'd85;
     wire [7:0] wave_b  = phase_b[7] ? {~phase_b[6:0], 1'b0} : {phase_b[6:0], 1'b0};
@@ -152,10 +185,10 @@ module tt_um_hongmengsim_gds (
             2'b00: begin // Electric Bioluminescence
                 r4 = (wave_a[7:4] > 4'd10) ? (wave_a[7:4] - 4'd8) : 4'd0;
                 g4 = wave_a[7:4];
-                b4 = 4'd4 + wave_b[7:4];
+                b4 = 4'd4 + {1'b0, wave_b[7:5]};
             end
             2'b01: begin // Solar Corona
-                r4 = 4'd3 + wave_a[7:4];
+                r4 = 4'd3 + {1'b0, wave_a[7:5]};
                 g4 = wave_b[7:4];
                 b4 = (wave_a[7:4] > 4'd10) ? (wave_a[7:4] - 4'd8) : 4'd0;
             end
@@ -206,7 +239,7 @@ module tt_um_hongmengsim_gds (
         end
     end
 
-    wire _unused = &{ena, uio_in, ui_sync[5], frame[10], tri_a[3:0],
+    wire _unused = &{ena, uio_in, frame[10], tri_a[3:0],
                      tri_b[3:0], sample_y[2:0], product_q[15:14], product_q[2:0], 1'b0};
 
 endmodule
